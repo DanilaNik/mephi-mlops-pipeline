@@ -1,0 +1,121 @@
+name: Model release
+
+# Выкладка модели-кандидата, прошедшей quality gate в Airflow DAG credit_scoring_retraining:
+#   1. образ API/drift-exporter со свежей моделью (ONNX из реестра в Object Storage);
+#   2. canary-выкладка с автоматическим откатом (canary-release.yml);
+#   3. только при успехе кандидат становится champion; прежний champion архивируется.
+# Запускается DAG-ом через workflow_dispatch либо вручную.
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_uri:
+        description: "s3://<bucket>/registry/candidates/<run_id>/model"
+        required: true
+      run_id:
+        description: "Идентификатор запуска переобучения"
+        required: true
+      strategy:
+        type: choice
+        options: [canary, blue-green]
+        default: canary
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: cr.yandex/${{ vars.YC_REGISTRY_ID }}
+  AWS_ACCESS_KEY_ID: ${{ secrets.MODELS_S3_ACCESS_KEY }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.MODELS_S3_SECRET_KEY }}
+  S3_ENDPOINT_URL: https://storage.yandexcloud.net
+  AWS_DEFAULT_REGION: ru-central1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install boto3==1.43.117 pyyaml
+
+      - id: tag
+        run: echo "tag=model-${{ inputs.run_id }}" >> "$GITHUB_OUTPUT"
+
+      - name: Проверка, что кандидат прошёл quality gate
+        run: |
+          base="${{ inputs.model_uri }}"; base="${base%/model}"
+          python scripts/model_training/model_store.py pull "${base}/gate" /tmp/gate
+          python - <<'PY'
+          import json, sys
+          gate = json.load(open("/tmp/gate/candidate_gate.json"))
+          print(json.dumps(gate["reasons"], ensure_ascii=False))
+          sys.exit(0 if gate["passed"] else 1)
+          PY
+
+      - name: Скачать модель-кандидат
+        run: python scripts/model_training/model_store.py pull "${{ inputs.model_uri }}" models/trained
+
+      - uses: docker/setup-buildx-action@v3
+      - name: Login to Yandex Container Registry
+        run: echo '${{ secrets.YC_SA_JSON_KEY }}' | docker login cr.yandex -u json_key --password-stdin
+
+      - name: Build and scan images
+        run: |
+          set -euo pipefail
+          TAG='${{ steps.tag.outputs.tag }}'
+          docker buildx build -f deployment/docker/Dockerfile.backend \
+            --build-arg MODEL_SOURCE=local --build-arg APP_VERSION="$TAG" \
+            -t "${REGISTRY}/credit-scoring-api:${TAG}" --load .
+          docker buildx build -f deployment/docker/Dockerfile.monitoring \
+            --build-arg MODEL_SOURCE=local \
+            -t "${REGISTRY}/credit-scoring-drift:${TAG}" --load .
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.57.1 \
+            image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${REGISTRY}/credit-scoring-api:${TAG}"
+          docker push "${REGISTRY}/credit-scoring-api:${TAG}"
+          docker push "${REGISTRY}/credit-scoring-drift:${TAG}"
+
+  release:
+    needs: build
+    uses: ./.github/workflows/canary-release.yml
+    with:
+      tag: ${{ needs.build.outputs.tag }}
+      strategy: ${{ inputs.strategy }}
+    secrets: inherit
+
+  promote:
+    name: Promote to champion
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install boto3==1.43.117 pyyaml
+
+      - name: Архивировать прежний champion
+        run: |
+          bucket=$(echo "${{ inputs.model_uri }}" | cut -d/ -f3)
+          registry="s3://${bucket}/registry"
+          if python scripts/model_training/model_store.py exists "${registry}/champion"; then
+            python scripts/model_training/model_store.py pull "${registry}/champion" /tmp/old
+            old=$(python -c "import json; print(json.load(open('/tmp/old/model_meta.json'))['model_version'])")
+            python scripts/model_training/model_store.py push /tmp/old "${registry}/history/${old}"
+          fi
+      - name: Candidate -> champion
+        run: |
+          bucket=$(echo "${{ inputs.model_uri }}" | cut -d/ -f3)
+          python scripts/model_training/model_store.py copy "${{ inputs.model_uri }}" "s3://${bucket}/registry/champion"
+
+      - uses: azure/setup-kubectl@v4
+      - name: drift-exporter -> эталон новой модели
+        run: |
+          mkdir -p ~/.kube
+          echo '${{ secrets.KUBECONFIG_PRODUCTION }}' | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+          kubectl -n credit-scoring-production set image deployment/drift-exporter \
+            drift-exporter="${REGISTRY}/credit-scoring-drift:${{ needs.build.outputs.tag }}"
+          kubectl -n credit-scoring-production rollout status deployment/drift-exporter --timeout=180s

@@ -1,0 +1,10 @@
+# Зависимости backend-образа (сервинг). Намеренно без pandas/scikit-learn/torch:
+# препроцессинг выполняется на numpy, инференс - в ONNX Runtime.
+fastapi==0.162.2
+uvicorn==0.54.0
+pydantic==2.14.3
+numpy==2.3.5
+onnxruntime==1.32.0
+prometheus-client==0.27.0
+redis==8.2.1
+boto3==1.43.117

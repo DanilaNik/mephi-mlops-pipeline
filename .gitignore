@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# IDE
+.ipynb_checkpoints/
+.idea/
+.vscode/
+.DS_Store
+
+# MLflow / Great Expectations
+mlruns/
+mlflow.db
+mlartifacts/
+gx/uncommitted/
+
+# Данные и модели хранятся в DVC (см. *.dvc и dvc.lock)
+/data/raw/*
+!/data/raw/*.dvc
+!/data/raw/.gitignore
+/data/processed/*
+/models/trained
+/models/trained.*
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+terraform.tfvars
+*.auto.tfvars
+backend.hcl
+crash.log
+
+# Секреты
+*.pem
+*.key
+secret.yaml
+secrets.env
+.env
+!*.example
+
+# Временное
+tmp/
+*.log
+/logs/
+reports/drift/
+reports/loadtest_*.json

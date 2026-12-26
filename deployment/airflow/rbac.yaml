@@ -1,0 +1,58 @@
+# Namespace для пайплайна переобучения и права Airflow на создание подов (KubernetesPodOperator).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ml-pipeline
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: airflow-worker
+  namespace: ml-pipeline
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: airflow-pod-launcher
+  namespace: ml-pipeline
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "pods/exec", "events"]
+    verbs: ["create", "get", "list", "watch", "delete", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: airflow-pod-launcher
+  namespace: ml-pipeline
+subjects:
+  - kind: ServiceAccount
+    name: airflow-worker
+    namespace: ml-pipeline
+roleRef:
+  kind: Role
+  name: airflow-pod-launcher
+  apiGroup: rbac.authorization.k8s.io
+---
+# Поды переобучения ходят только в Object Storage / DVC / Container Registry (443) и DNS
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: retraining-egress
+  namespace: ml-pipeline
+spec:
+  podSelector:
+    matchLabels: {pipeline: retraining}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - ports:
+        - {protocol: TCP, port: 443}

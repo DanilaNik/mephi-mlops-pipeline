@@ -1,0 +1,11 @@
+{
+  "roc_auc": 0.771242,
+  "precision": 0.50652,
+  "recall": 0.556142,
+  "f1": 0.530172,
+  "accuracy": 0.782,
+  "threshold": 0.5558,
+  "val_roc_auc": 0.783306,
+  "model_version": "20261226-1222ec21",
+  "baseline_roc_auc": 0.779537
+}

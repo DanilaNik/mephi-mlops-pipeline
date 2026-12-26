@@ -1,0 +1,73 @@
+{
+  "recommended": "pruned",
+  "variants": {
+    "fp32": {
+      "size_kb": 64.67,
+      "n_parameters": 16257,
+      "roc_auc": 0.7712421773593626,
+      "f1": 0.5301724137931034,
+      "precision": 0.5065202470830473,
+      "recall": 0.5561416729464959,
+      "latency_p50_ms_bs1": 0.008604499271314126,
+      "latency_p95_ms_bs1": 0.008874998547980795,
+      "throughput_rps_bs1024": 8285910.518710478,
+      "size_ratio_vs_fp32": 1.0,
+      "speedup_bs1_vs_fp32": 1.0,
+      "auc_delta_vs_fp32": 0.0,
+      "acceptable": true
+    },
+    "int8": {
+      "size_kb": 22.21,
+      "n_parameters": 16265,
+      "roc_auc": 0.7713615922152803,
+      "f1": 0.5312275664034458,
+      "precision": 0.5071967100753941,
+      "recall": 0.557648831951771,
+      "latency_p50_ms_bs1": 0.010167001164518297,
+      "latency_p95_ms_bs1": 0.010377050693932686,
+      "throughput_rps_bs1024": 4042425.5745146577,
+      "method": "dynamic INT8",
+      "size_ratio_vs_fp32": 0.3434359053657028,
+      "speedup_bs1_vs_fp32": 0.8463163456047267,
+      "auc_delta_vs_fp32": 0.00011941485591770995,
+      "acceptable": true
+    },
+    "pruned": {
+      "size_kb": 22.91,
+      "n_parameters": 5569,
+      "roc_auc": 0.772991955744419,
+      "f1": 0.5337552742616034,
+      "precision": 0.5003295978905735,
+      "recall": 0.5719668425018839,
+      "latency_p50_ms_bs1": 0.00795800042396877,
+      "latency_p95_ms_bs1": 0.008207998689613305,
+      "throughput_rps_bs1024": 14487004.413571114,
+      "method": "structured pruning 50% + fine-tune",
+      "hidden_sizes": [
+        64,
+        32,
+        16
+      ],
+      "size_ratio_vs_fp32": 0.3542600896860986,
+      "speedup_bs1_vs_fp32": 1.0812388556047523,
+      "auc_delta_vs_fp32": 0.0017497783850564108,
+      "acceptable": true
+    },
+    "pruned_int8": {
+      "size_kb": 11.44,
+      "n_parameters": 5577,
+      "roc_auc": 0.7727619954682022,
+      "f1": 0.5345978222690552,
+      "precision": 0.5006578947368421,
+      "recall": 0.573474001507159,
+      "latency_p50_ms_bs1": 0.009916000635712408,
+      "latency_p95_ms_bs1": 0.010083000233862549,
+      "throughput_rps_bs1024": 5271514.936947405,
+      "method": "pruning + INT8",
+      "size_ratio_vs_fp32": 0.1768980980361837,
+      "speedup_bs1_vs_fp32": 0.8677388785479784,
+      "auc_delta_vs_fp32": 0.00151981810883961,
+      "acceptable": true
+    }
+  }
+}

@@ -1,0 +1,31 @@
+# Применение правил и дашбордов в кластер мониторинга:
+#   kubectl apply -k monitoring/
+# Дашборды попадают в Grafana через sidecar (метка grafana_dashboard=1),
+# правила Prometheus - через PrometheusRule, правила Loki - через ConfigMap с loki_rule=1.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+resources:
+  - prometheus/rules.yaml
+  - loki/rules.yaml
+generatorOptions:
+  disableNameSuffixHash: true
+  labels:
+    grafana_dashboard: "1"
+configMapGenerator:
+  - name: dashboard-credit-scoring-api
+    files: [api.json=grafana/dashboards/api.json]
+    options:
+      annotations: {grafana_folder: Credit Scoring}
+  - name: dashboard-credit-scoring-infra
+    files: [infrastructure.json=grafana/dashboards/infrastructure.json]
+    options:
+      annotations: {grafana_folder: Credit Scoring}
+  - name: dashboard-credit-scoring-model
+    files: [model-drift.json=grafana/dashboards/model-drift.json]
+    options:
+      annotations: {grafana_folder: Credit Scoring}
+  - name: dashboard-credit-scoring-logs
+    files: [logs.json=grafana/dashboards/logs.json]
+    options:
+      annotations: {grafana_folder: Credit Scoring}

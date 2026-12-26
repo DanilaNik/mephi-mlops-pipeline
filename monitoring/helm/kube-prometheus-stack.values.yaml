@@ -1,0 +1,103 @@
+# Значения чарта prometheus-community/kube-prometheus-stack.
+# Секреты (пароль Grafana) и размеры томов задаёт Terraform (modules/monitoring)
+# либо флаги helm --set при ручной установке.
+
+fullnameOverride: ""
+
+prometheus:
+  prometheusSpec:
+    # Забираем ServiceMonitor/PodMonitor/PrometheusRule из любых namespace
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeInterval: 15s
+    evaluationInterval: 30s
+    retention: 15d
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {memory: 2Gi}
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 50Gi
+
+alertmanager:
+  alertmanagerSpec:
+    # Секрет с токеном Telegram-бота: kubectl -n monitoring create secret generic
+    #   alertmanager-telegram --from-literal=token=<bot token>
+    secrets: ["alertmanager-telegram"]
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: default
+      group_by: [alertname, namespace, severity]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      routes:
+        - receiver: "null"
+          matchers: ['alertname = "Watchdog"']
+        - receiver: oncall-telegram
+          matchers: ['severity = "critical"']
+          repeat_interval: 1h
+        - receiver: ml-team-telegram
+          matchers: ['team = "ml"']
+    inhibit_rules:
+      # Если сервис недоступен целиком, остальные алерты по нему не шлём
+      - source_matchers: ['alertname = "CreditScoringApiDown"']
+        target_matchers: ['service = "credit-scoring-api"']
+        equal: [namespace]
+    receivers:
+      - name: "null"
+      - name: default
+      - name: oncall-telegram
+        telegram_configs:
+          - bot_token_file: /etc/alertmanager/secrets/alertmanager-telegram/token
+            chat_id: 0   # TODO: id чата дежурных
+            parse_mode: HTML
+            send_resolved: true
+      - name: ml-team-telegram
+        telegram_configs:
+          - bot_token_file: /etc/alertmanager/secrets/alertmanager-telegram/token
+            chat_id: 0   # TODO: id чата ML-команды
+            parse_mode: HTML
+            send_resolved: true
+
+grafana:
+  defaultDashboardsTimezone: Europe/Moscow
+  persistence:
+    enabled: true
+    size: 5Gi
+  # Дашборды из ConfigMap с меткой grafana_dashboard=1 (monitoring/grafana/dashboards)
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      uid: loki
+      access: proxy
+      url: http://loki-gateway.monitoring.svc.cluster.local
+      jsonData:
+        maxLines: 1000
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+
+# kube-state-metrics, node-exporter и kubelet-метрики включены по умолчанию.
+kubeStateMetrics:
+  enabled: true
+nodeExporter:
+  enabled: true

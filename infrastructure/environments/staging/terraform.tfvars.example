@@ -1,0 +1,9 @@
+# Скопируйте в terraform.tfvars (файл в .gitignore) и заполните
+cloud_id  = "b1g..."
+folder_id = "b1g..."
+
+# Ваш внешний IP (curl ifconfig.me) и адреса CI. Не используйте 0.0.0.0/0.
+master_allowed_cidrs = ["203.0.113.10/32"]
+
+# Пароль Grafana лучше передавать через окружение:
+#   export TF_VAR_grafana_admin_password='...'

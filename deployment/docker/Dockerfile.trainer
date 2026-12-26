@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1.7
+# Trainer: переобучение (Airflow KubernetesPodOperator), бенчмарки, drift-отчёты.
+# Содержит torch (CPU), DVC и MLflow-клиент. Данные подтягиваются в рантайме.
+
+ARG PYTHON_VERSION=3.11
+
+FROM python:${PYTHON_VERSION}-slim AS builder
+WORKDIR /build
+COPY requirements-train.txt requirements-monitoring.txt requirements-dvc.txt ./
+RUN pip wheel --no-cache-dir --wheel-dir /wheels \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        -r requirements-train.txt -r requirements-monitoring.txt -r requirements-dvc.txt \
+        boto3==1.43.117
+
+FROM python:${PYTHON_VERSION}-slim AS runtime
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 10001 --create-home app
+RUN --mount=type=bind,from=builder,source=/wheels,target=/wheels \
+    pip install --no-cache-dir --no-index --find-links=/wheels /wheels/*.whl
+
+WORKDIR /app
+COPY --chown=10001 .dvc/ .dvc/
+COPY --chown=10001 .dvcignore dvc.yaml dvc.lock params.yaml pyproject.toml ./
+COPY --chown=10001 src/ src/
+COPY --chown=10001 scripts/ scripts/
+COPY --chown=10001 data/expectations/ data/expectations/
+COPY --chown=10001 data/sample/ data/sample/
+RUN dvc config core.no_scm true && mkdir -p data/raw data/processed models reports && chown -R 10001 /app
+
+USER 10001
+ENTRYPOINT ["python"]
+CMD ["scripts/model_training/train_models.py", "--export-onnx"]

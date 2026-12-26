@@ -1,0 +1,118 @@
+name: Deploy to production
+
+# Выкладка в production: вручную (с подтверждением environment "production")
+# либо по тегу v*. Rolling update + smoke + автоматический откат.
+# Для canary / blue-green используйте workflow "Canary release".
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег образов (короткий sha, проверенный на staging)"
+        required: true
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  NAMESPACE: credit-scoring-production
+  REGISTRY: cr.yandex/${{ vars.YC_REGISTRY_ID }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Защита environment "production": обязательные ревьюеры и ветка main
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve image tag
+        id: tag
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then tag="${{ inputs.tag }}"; else tag="${GITHUB_SHA::7}"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/setup-kubectl@v4
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo '${{ secrets.KUBECONFIG_PRODUCTION }}' | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Remember current revision
+        id: before
+        run: |
+          image=$(kubectl -n "$NAMESPACE" get deployment credit-scoring-api \
+            -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Secrets
+        env:
+          NAMESPACE: ${{ env.NAMESPACE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.PRODUCTION_APP_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.PRODUCTION_APP_S3_SECRET_KEY }}
+          REDIS_PASSWORD: ${{ secrets.PRODUCTION_REDIS_PASSWORD }}
+        run: |
+          kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$NAMESPACE"
+          scripts/deploy/create_secrets.sh
+
+      - name: Render and apply
+        run: |
+          curl -sL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.4.3/kustomize_v5.4.3_linux_amd64.tar.gz" | tar xz
+          cd deployment/kubernetes/overlays/production
+          for img in credit-scoring-api credit-scoring-frontend credit-scoring-drift; do
+            ../../../../kustomize edit set image "$img=${REGISTRY}/${img}:${{ steps.tag.outputs.tag }}"
+          done
+          # Имя бакета с суффиксом создаёт Terraform (terraform output bucket_names)
+          if [ -n "${{ vars.MONITORING_BUCKET }}" ]; then
+            ../../../../kustomize edit add patch --kind ConfigMap --name credit-scoring-config \
+              --patch '[{"op":"replace","path":"/data/PREDICTION_LOG_S3_BUCKET","value":"${{ vars.MONITORING_BUCKET }}"}]'
+          fi
+          ../../../../kustomize build . | kubectl apply -f -
+          kubectl -n "$NAMESPACE" rollout status deployment/credit-scoring-api --timeout=300s
+          kubectl -n "$NAMESPACE" rollout status deployment/credit-scoring-frontend --timeout=180s
+
+      - name: Smoke test
+        run: scripts/deploy/smoke_test.sh "https://${{ vars.APP_DOMAIN }}/api"
+
+      - name: Automatic rollback
+        if: failure()
+        run: |
+          echo "::error::Выкладка не прошла, откатываем (было: ${{ steps.before.outputs.image }})"
+          NAMESPACE="$NAMESPACE" scripts/deploy/rollback.sh
+
+  monitor:
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo '${{ secrets.KUBECONFIG_PRODUCTION }}' | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+      - name: Observe production (10 minutes)
+        run: |
+          kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090:9090 >/dev/null 2>&1 &
+          sleep 5
+          export PROM_URL=http://localhost:9090
+          source scripts/deploy/lib.sh
+          for i in $(seq 1 20); do
+            err=$(prom_value "sum(rate(http_requests_total{namespace=\"$NAMESPACE\",path=\"/predict\",status=~\"5..\"}[2m])) / sum(rate(http_requests_total{namespace=\"$NAMESPACE\",path=\"/predict\"}[2m]))")
+            p95=$(prom_value "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"$NAMESPACE\",path=\"/predict\"}[2m])))")
+            echo "error_rate=${err:-no-data} p95=${p95:-no-data}"
+            if [ -n "$err" ] && awk "BEGIN{exit !($err > 0.01)}"; then
+              echo "::error::Доля ошибок > 1% после выкладки"; exit 1
+            fi
+            sleep 30
+          done
+      - name: Rollback production
+        if: failure()
+        run: NAMESPACE="$NAMESPACE" scripts/deploy/rollback.sh

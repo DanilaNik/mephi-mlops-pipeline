@@ -1,0 +1,21 @@
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: credit-scoring-api
+spec:
+  host: credit-scoring-api
+  trafficPolicy:
+    # Под не имеет sidecar'а, mTLS не используется: шлюз ходит по plain HTTP
+    tls: {mode: DISABLE}
+    connectionPool:
+      http: {http1MaxPendingRequests: 200, maxRequestsPerConnection: 100}
+    outlierDetection:        # пассивное выкидывание неисправных реплик
+      consecutive5xxErrors: 5
+      interval: 10s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+  subsets:
+    - name: stable
+      labels: {version: stable}
+    - name: canary
+      labels: {version: canary}

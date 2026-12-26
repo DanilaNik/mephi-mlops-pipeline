@@ -1,0 +1,44 @@
+# Параметры пайплайна. Отслеживаются DVC (см. dvc.yaml -> params).
+
+prepare:
+  test_size: 0.2
+  random_state: 42
+
+train:
+  # Архитектура: [Linear -> BatchNorm -> ReLU -> Dropout] x N -> Linear(1)
+  hidden_sizes: [128, 64, 32]
+  dropout: 0.2
+  lr: 0.001
+  weight_decay: 0.0001
+  batch_size: 256
+  max_epochs: 60
+  patience: 8          # early stopping по ROC-AUC на валидации
+  val_size: 0.15
+  random_state: 42
+  baseline: true       # дополнительно обучить HistGradientBoosting для сравнения
+  mlflow:
+    tracking_uri: sqlite:///mlflow.db
+    experiment_name: Credit_Default_NN
+    registered_model_name: CreditDefaultNN
+
+optimize:
+  quantization: dynamic     # dynamic | static
+  prune_ratio: 0.5          # доля удаляемых нейронов в каждом скрытом слое
+  finetune_epochs: 20
+  finetune_lr: 0.0005
+  max_auc_drop: 0.005       # допустимая потеря ROC-AUC после оптимизации
+
+benchmark:
+  batch_sizes: [1, 32, 256, 1024]
+  threads: [1, 2, 4, 8]     # эмуляция инстансов с 1/2/4/8 vCPU
+  warmup: 50
+  repeats: 300
+
+# Пороги автоматического переобучения (используются Airflow DAG)
+retraining:
+  drift_share_threshold: 0.2     # доля признаков с дрифтом (PSI > 0.2)
+  auc_drop_threshold: 0.03       # падение ROC-AUC относительно эталона
+  min_new_labeled_rows: 5000     # новых размеченных объектов для плановой дообучки
+  min_improvement: 0.0           # прирост ROC-AUC на свежих данных, необходимый кандидату
+  max_regression: 0.01           # допустимое падение ROC-AUC на исходном тесте
+  lookback_days: 30              # за какой период брать размеченные данные из журнала

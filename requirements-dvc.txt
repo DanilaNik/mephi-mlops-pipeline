@@ -1,0 +1,2 @@
+# DVC с S3-хранилищем (Yandex Object Storage). boto3 ставится отдельно (см. requirements-serve.txt).
+dvc[s3]==3.67.1

@@ -1,0 +1,61 @@
+# Алерты по логам (Loki ruler). Loki sidecar подбирает ConfigMap с меткой loki_rule=1.
+# Применение: kubectl apply -f monitoring/loki/rules.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loki-rules-credit-scoring
+  namespace: monitoring
+  labels:
+    loki_rule: "1"
+data:
+  credit-scoring.yaml: |
+    groups:
+      - name: credit-scoring-logs
+        rules:
+          - alert: ApiErrorLogsBurst
+            expr: |
+              sum by (namespace) (
+                count_over_time({app_kubernetes_io_name="credit-scoring-api", level="ERROR"}[5m])
+              ) > 20
+            for: 2m
+            labels: {severity: warning, service: credit-scoring-api}
+            annotations:
+              summary: "Всплеск ERROR-логов API в {{ $labels.namespace }} (>20 за 5 минут)"
+              description: "Откройте дашборд Logs и найдите повторяющееся сообщение."
+              runbook_url: "https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#apierrorlogsburst"
+
+          - alert: ModelLoadFailure
+            expr: |
+              sum by (namespace) (
+                count_over_time({app_kubernetes_io_name="credit-scoring-api"} |~ "(?i)model files not found|failed to load|cannot load" [10m])
+              ) > 0
+            for: 0m
+            labels: {severity: critical, service: credit-scoring-api}
+            annotations:
+              summary: "API не смог загрузить модель"
+              description: "Проверьте MODEL_DIR/образ и права доступа к Object Storage."
+              runbook_url: "https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#modelloadfailure"
+
+          - alert: OutOfMemoryKilled
+            expr: |
+              sum by (namespace) (
+                count_over_time({namespace=~"credit-scoring-.*"} |~ "(?i)out of memory|oomkilled" [10m])
+              ) > 0
+            for: 0m
+            labels: {severity: warning}
+            annotations:
+              summary: "В логах найдены признаки OOM"
+              description: "Увеличьте memory limit или уменьшите размер батча."
+              runbook_url: "https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#creditscoringhighmemory"
+
+          - alert: AuthOrS3AccessErrors
+            expr: |
+              sum by (namespace) (
+                count_over_time({namespace=~"credit-scoring-.*"} |~ "(?i)AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch" [10m])
+              ) > 0
+            for: 0m
+            labels: {severity: warning}
+            annotations:
+              summary: "Ошибки доступа к Object Storage"
+              description: "Проверьте секрет credit-scoring-secrets и права сервисного аккаунта."
+              runbook_url: "https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#authors3accesserrors"

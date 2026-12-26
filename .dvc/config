@@ -1,0 +1,11 @@
+[core]
+    analytics = false
+    remote = yos
+['remote "yos"']
+    # Yandex Object Storage. Имя бакета: terraform output bucket_names (ключ dvc).
+    url = s3://credit-scoring-production-dvc
+    endpointurl = https://storage.yandexcloud.net
+    region = ru-central1
+['remote "local"']
+    # Локальное хранилище для разработки без облака: dvc remote default local
+    url = ../mephi-mlops-dvc-storage

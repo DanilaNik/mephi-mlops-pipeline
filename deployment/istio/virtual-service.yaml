@@ -1,0 +1,33 @@
+# Веса трафика stable/canary. Их меняет scripts/deploy/canary_rollout.sh
+# (kubectl patch), в git лежит безопасное состояние: 100% на stable.
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: credit-scoring-api
+spec:
+  hosts: ["scoring.example.com"]
+  gateways: [credit-scoring]
+  http:
+    # Предпросмотр: запросы с заголовком идут на canary независимо от весов
+    # (smoke-тесты перед переключением трафика в blue-green)
+    - name: preview
+      match:
+        - headers: {x-canary: {exact: "always"}}
+          uri: {prefix: /api/}
+      rewrite: {uri: /}
+      route:
+        - destination: {host: credit-scoring-api, subset: canary, port: {number: 80}}
+    - name: primary
+      match:
+        - uri: {prefix: /api/}
+      rewrite: {uri: /}
+      route:
+        - destination: {host: credit-scoring-api, subset: stable, port: {number: 80}}
+          weight: 100
+        - destination: {host: credit-scoring-api, subset: canary, port: {number: 80}}
+          weight: 0
+      retries: {attempts: 2, perTryTimeout: 2s, retryOn: "gateway-error,connect-failure,refused-stream"}
+      timeout: 10s
+    - name: frontend
+      route:
+        - destination: {host: credit-scoring-frontend, port: {number: 80}}

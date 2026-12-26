@@ -1,0 +1,28 @@
+# grafana/promtail: собирает логи всех подов и отправляет в Loki.
+config:
+  clients:
+    - url: http://loki-gateway.monitoring.svc.cluster.local/loki/api/v1/push
+  snippets:
+    pipelineStages:
+      - cri: {}
+      # Приложение пишет JSON-логи: достаём уровень, путь и статус как метки/поля
+      - match:
+          selector: '{app_kubernetes_io_name="credit-scoring-api"}'
+          stages:
+            - json:
+                expressions:
+                  level: level
+                  path: path
+                  status: status
+                  logger: logger
+            - labels:
+                level:
+            - structured_metadata:
+                path:
+                status:
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 128Mi}
+serviceMonitor:
+  enabled: true
+  labels: {release: kube-prometheus-stack}

@@ -1,0 +1,139 @@
+# Сгенерировано из monitoring/prometheus/rules.yaml (без правил, зависящих от kube-state-metrics).
+groups:
+- name: credit-scoring.slo
+  rules:
+  - record: credit_scoring:http_error_ratio:rate5m
+    expr: "sum by (namespace, version) (rate(http_requests_total{path=\"/predict\", status=~\"5..\"}[5m]))\n  /\nsum by (namespace,\
+      \ version) (rate(http_requests_total{path=\"/predict\"}[5m]))\n"
+  - record: credit_scoring:http_latency_p95:rate5m
+    expr: 'histogram_quantile(0.95, sum by (namespace, version, le) (rate(http_request_duration_seconds_bucket{path="/predict"}[5m])))
+
+      '
+  - record: credit_scoring:http_rps:rate5m
+    expr: sum by (namespace, version) (rate(http_requests_total{path="/predict"}[5m]))
+  - alert: CreditScoringHighErrorRate
+    expr: credit_scoring:http_error_ratio:rate5m > 0.02
+    for: 5m
+    labels:
+      severity: critical
+      service: credit-scoring-api
+    annotations:
+      summary: Доля 5xx на /predict {{ $value | humanizePercentage }} ({{ $labels.namespace }}, {{ $labels.version }})
+      description: Порог 2% превышен 5 минут. Если проблема началась после релиза, выполните rollback.
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#creditscoringhigherrorrate
+  - alert: CreditScoringHighLatency
+    expr: credit_scoring:http_latency_p95:rate5m > 0.25
+    for: 10m
+    labels:
+      severity: warning
+      service: credit-scoring-api
+    annotations:
+      summary: p95 задержки /predict {{ $value | humanizeDuration }} ({{ $labels.namespace }})
+      description: 'SLO: p95 < 250 мс. Проверьте CPU throttling, HPA и размер батчей.'
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#creditscoringhighlatency
+  - alert: CreditScoringNoTraffic
+    expr: 'sum by (namespace) (rate(http_requests_total{path="/predict", namespace="credit-scoring-local"}[15m])) == 0
+
+      '
+    for: 30m
+    labels:
+      severity: warning
+      service: credit-scoring-api
+    annotations:
+      summary: На production нет запросов /predict 30 минут
+      description: Возможна проблема с Ingress/DNS или со стороны клиентов.
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#creditscoringnotraffic
+- name: credit-scoring.model
+  rules:
+  - alert: DataDriftDetected
+    expr: drift_share_of_drifted_features > 0.2
+    for: 30m
+    labels:
+      severity: warning
+      team: ml
+      service: credit-scoring-drift
+    annotations:
+      summary: 'Data drift: {{ $value | humanizePercentage }} признаков сдвинулись'
+      description: Доля признаков с PSI > 0.2 выше порога. Смотрите дашборд Model & Drift.
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#datadriftdetected
+  - alert: PredictionDriftDetected
+    expr: drift_prediction_psi > 0.2
+    for: 30m
+    labels:
+      severity: warning
+      team: ml
+      service: credit-scoring-drift
+    annotations:
+      summary: Распределение предсказаний сместилось (PSI {{ $value | printf "%.2f" }})
+      description: Модель выдаёт заметно другие вероятности, чем на эталонных данных.
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#predictiondriftdetected
+  - alert: ConceptDriftDetected
+    expr: drift_concept_detected == 1
+    for: 1h
+    labels:
+      severity: warning
+      team: ml
+      service: credit-scoring-drift
+    annotations:
+      summary: 'Concept drift: связь признаков и дефолта изменилась'
+      description: Входные данные стабильны, но качество упало. Нужно переобучение.
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#conceptdriftdetected
+  - alert: ModelPerformanceDecay
+    expr: model_roc_auc_drop > 0.03
+    for: 1h
+    labels:
+      severity: critical
+      team: ml
+      service: credit-scoring-drift
+    annotations:
+      summary: ROC-AUC упал на {{ $value | printf "%.3f" }} относительно эталона
+      description: Падение качества на размеченных данных. Запустите переобучение или откатите модель.
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#modelperformancedecay
+  - alert: RetrainRecommended
+    expr: drift_retrain_recommended == 1
+    for: 1h
+    labels:
+      severity: warning
+      team: ml
+      service: credit-scoring-drift
+    annotations:
+      summary: Мониторинг рекомендует переобучение модели
+      description: DAG credit_scoring_retraining сработает по расписанию либо запустите его вручную.
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#retrainrecommended
+  - alert: DriftMonitorStale
+    expr: 'time() - drift_last_run_timestamp_seconds > 3 * 3600 or drift_last_run_success == 0
+
+      '
+    for: 10m
+    labels:
+      severity: warning
+      team: ml
+      service: credit-scoring-drift
+    annotations:
+      summary: Расчёт дрифта не обновлялся или завершается с ошибкой
+      description: Проверьте логи drift-exporter и доступность prediction log.
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#driftmonitorstale
+  - alert: ShadowModelDisagreement
+    expr: 'sum(rate(shadow_decision_disagreement_total[30m])) / sum(rate(shadow_predictions_total[30m])) > 0.2
+
+      '
+    for: 30m
+    labels:
+      severity: info
+      team: ml
+      service: credit-scoring-api
+    annotations:
+      summary: Shadow-модель расходится с основной в {{ $value | humanizePercentage }} решений
+      description: Перед продвижением кандидата изучите расхождения.
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#shadowmodeldisagreement
+  - alert: PredictionCacheLowHitRate
+    expr: "sum(rate(prediction_cache_requests_total{result=\"hit\"}[30m]))\n  / sum(rate(prediction_cache_requests_total[30m]))\
+      \ < 0.05\n"
+    for: 1h
+    labels:
+      severity: info
+      service: credit-scoring-api
+    annotations:
+      summary: Hit rate кеша предсказаний ниже 5%
+      description: 'Redis почти не используется: проверьте TTL или отключите кеш.'
+      runbook_url: https://github.com/DanilaNik/mephi-mlops-pipeline/blob/main/docs/runbook.md#predictioncachelowhitrate

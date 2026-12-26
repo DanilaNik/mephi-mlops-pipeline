@@ -1,0 +1,126 @@
+# Локальный стенд: API + frontend + Redis + drift-exporter + весь стек мониторинга.
+#   dvc repro           - собрать models/trained
+#   docker compose up --build
+# Сервисы: frontend :8080, API :8000, Prometheus :9090, Grafana :3000 (admin/admin),
+#          Alertmanager :9093, Loki :3100.
+# Нагрузка для графиков: python scripts/simulate_traffic.py --url http://localhost:8000 --scenario both
+name: credit-scoring
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: deployment/docker/Dockerfile.backend
+      args: {MODEL_SOURCE: local}
+    image: credit-scoring-api:local
+    environment:
+      LOG_LEVEL: INFO
+      PREDICTION_LOG_DIR: /var/log/predictions
+      PREDICTION_LOG_FLUSH_SIZE: "20"
+      REDIS_URL: redis://:local-redis-password@redis:6379/0
+      ORT_THREADS: "1"
+    volumes:
+      - predictions:/var/log/predictions
+    ports: ["8000:8000"]
+    depends_on: [redis]
+    labels:
+      logging: promtail
+      app: credit-scoring-api
+    logging: *logging
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: deployment/docker/Dockerfile.frontend
+      args: {APP_VERSION: local}
+    image: credit-scoring-frontend:local
+    volumes:
+      - ./deployment/docker/frontend-local.conf:/etc/nginx/conf.d/default.conf:ro
+    ports: ["8080:8080"]
+    depends_on: [api]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--requirepass", "local-redis-password", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    restart: unless-stopped
+
+  drift-exporter:
+    build:
+      context: .
+      dockerfile: deployment/docker/Dockerfile.monitoring
+      args: {MODEL_SOURCE: local}
+    image: credit-scoring-drift:local
+    environment:
+      PREDICTIONS_SOURCE: /var/log/predictions
+      DRIFT_INTERVAL_SECONDS: "60"
+      DRIFT_OUT_DIR: /tmp/drift
+    volumes:
+      - predictions:/var/log/predictions:ro
+    ports: ["9108:9108"]
+    depends_on: [api]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    volumes:
+      - ./monitoring/local/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/local/rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus-data:/prometheus
+    ports: ["9090:9090"]
+    depends_on: [api, drift-exporter]
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.0
+    volumes:
+      - ./monitoring/local/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports: ["9093:9093"]
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.3.2
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./monitoring/local/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    ports: ["3100:3100"]
+    restart: unless-stopped
+
+  promtail:
+    image: grafana/promtail:3.3.2
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ./monitoring/local/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/local/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["3000:3000"]
+    depends_on: [prometheus, loki]
+    restart: unless-stopped
+
+volumes:
+  predictions:
+  prometheus-data:
+  loki-data:
+  grafana-data:

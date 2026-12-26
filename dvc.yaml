@@ -1,0 +1,76 @@
+stages:
+  validate:
+    cmd: python -m src.data.validation data/raw/UCI_Credit_Card.csv --report reports/validation_report.json
+    deps:
+      - data/raw/UCI_Credit_Card.csv
+      - src/data/validation.py
+      - src/data/make_dataset.py
+      - src/config.py
+    outs:
+      - reports/validation_report.json:
+          cache: false
+
+  prepare:
+    cmd: python -m src.data.make_dataset data/raw/UCI_Credit_Card.csv data/processed
+    deps:
+      - data/raw/UCI_Credit_Card.csv
+      - reports/validation_report.json
+      - src/data/make_dataset.py
+      - src/config.py
+    params:
+      - prepare
+    outs:
+      - data/processed/train.csv
+      - data/processed/test.csv
+
+  # Обучение сети -> экспорт в ONNX -> оптимизация (INT8, pruning) -> валидация.
+  # Всё в одной стадии: файлы одной версии модели лежат в одном каталоге-артефакте.
+  train:
+    cmd: >-
+      python scripts/model_training/train_models.py --export-onnx &&
+      python scripts/model_training/optimize_model.py &&
+      python scripts/model_training/validate_onnx.py
+    deps:
+      - data/processed/train.csv
+      - data/processed/test.csv
+      - scripts/model_training/train_models.py
+      - scripts/model_training/onnx_conversion.py
+      - scripts/model_training/optimize_model.py
+      - scripts/model_training/validate_onnx.py
+      - src/nn
+      - src/models
+      - src/features/build_features.py
+      - src/serving/preprocess.py
+      - src/config.py
+    params:
+      - train
+      - optimize
+    outs:
+      - models/trained
+      - reports/onnx_validation.json:
+          cache: false
+      - reports/optimization_report.json:
+          cache: false
+      - reports/optimization_report.md:
+          cache: false
+    metrics:
+      - metrics.json:
+          cache: false
+
+  benchmark:
+    cmd: python scripts/benchmark/benchmark_inference.py
+    deps:
+      - models/trained
+      - data/processed/test.csv
+      - scripts/benchmark/benchmark_inference.py
+    params:
+      - benchmark
+    outs:
+      - reports/benchmark_results.json:
+          cache: false
+      - reports/benchmark_report.md:
+          cache: false
+      - reports/benchmark_latency.png:
+          cache: false
+      - reports/benchmark_scaling.png:
+          cache: false

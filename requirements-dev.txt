@@ -1,0 +1,10 @@
+# Всё для разработки и CI: тесты, линтеры, нагрузочное тестирование.
+-r requirements-train.txt
+-r requirements-serve.txt
+-r requirements-monitoring.txt
+pytest==9.2.0
+pytest-cov==7.1.0
+black==26.10.1
+flake8==7.5.0
+httpx==0.28.1
+requests==2.34.2

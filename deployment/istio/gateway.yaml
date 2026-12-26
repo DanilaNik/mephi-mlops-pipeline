@@ -1,0 +1,17 @@
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: credit-scoring
+spec:
+  selector:
+    istio: ingressgateway          # istio-ingress (modules/addons, enable_istio = true)
+  servers:
+    - port: {number: 80, name: http, protocol: HTTP}
+      hosts: ["scoring.example.com"]
+      tls:
+        httpsRedirect: true
+    - port: {number: 443, name: https, protocol: HTTPS}
+      hosts: ["scoring.example.com"]
+      tls:
+        mode: SIMPLE
+        credentialName: credit-scoring-tls   # Secret в namespace istio-ingress

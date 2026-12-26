@@ -1,0 +1,128 @@
+name: Deploy to staging
+
+# deploy -> monitor: выкладка на staging после успешной сборки в main,
+# дымовой тест и наблюдение за метриками. При проблемах - автоматический откат.
+
+on:
+  workflow_run:
+    workflows: ["Build and Test"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег образов (по умолчанию - короткий sha)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+env:
+  NAMESPACE: credit-scoring-staging
+  REGISTRY: cr.yandex/${{ vars.YC_REGISTRY_ID }}
+
+jobs:
+  deploy:
+    name: Deploy
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: staging
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Resolve image tag
+        id: tag
+        run: |
+          sha="${{ github.event.workflow_run.head_sha || github.sha }}"
+          tag="${{ inputs.tag }}"
+          echo "tag=${tag:-${sha::7}}" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/setup-kubectl@v4
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo '${{ secrets.KUBECONFIG_STAGING }}' | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Secrets
+        env:
+          NAMESPACE: ${{ env.NAMESPACE }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.STAGING_APP_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.STAGING_APP_S3_SECRET_KEY }}
+          REDIS_PASSWORD: ${{ secrets.STAGING_REDIS_PASSWORD }}
+        run: |
+          kubectl get namespace "$NAMESPACE" >/dev/null 2>&1 || kubectl create namespace "$NAMESPACE"
+          scripts/deploy/create_secrets.sh
+
+      - name: Render manifests
+        run: |
+          curl -sL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.4.3/kustomize_v5.4.3_linux_amd64.tar.gz" | tar xz
+          cd deployment/kubernetes/overlays/staging
+          for img in credit-scoring-api credit-scoring-frontend credit-scoring-drift; do
+            ../../../../kustomize edit set image "$img=${REGISTRY}/${img}:${{ steps.tag.outputs.tag }}"
+          done
+          # Имя бакета с суффиксом создаёт Terraform (terraform output bucket_names)
+          if [ -n "${{ vars.MONITORING_BUCKET }}" ]; then
+            ../../../../kustomize edit add patch --kind ConfigMap --name credit-scoring-config \
+              --patch '[{"op":"replace","path":"/data/PREDICTION_LOG_S3_BUCKET","value":"${{ vars.MONITORING_BUCKET }}"}]'
+          fi
+          ../../../../kustomize build . > /tmp/staging.yaml
+
+      - name: Apply (rolling update)
+        run: |
+          kubectl apply -f /tmp/staging.yaml
+          kubectl -n "$NAMESPACE" rollout status deployment/credit-scoring-api --timeout=300s
+          kubectl -n "$NAMESPACE" rollout status deployment/credit-scoring-frontend --timeout=180s
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          NAMESPACE="$NAMESPACE" scripts/deploy/rollback.sh || true
+
+  smoke:
+    name: Smoke tests
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke
+        run: scripts/deploy/smoke_test.sh "https://staging.${{ vars.APP_DOMAIN }}/api"
+
+  monitor:
+    name: Post-deploy monitoring
+    needs: [deploy, smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo '${{ secrets.KUBECONFIG_STAGING }}' | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+      - name: Observe error rate and latency for 5 minutes
+        run: |
+          kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090:9090 >/dev/null 2>&1 &
+          sleep 5
+          export PROM_URL=http://localhost:9090 NAMESPACE="$NAMESPACE"
+          source scripts/deploy/lib.sh
+          # staging-трафик идёт через stable-релиз, поэтому проверяем его метрики
+          for i in $(seq 1 10); do
+            err=$(prom_value "sum(rate(http_requests_total{namespace=\"$NAMESPACE\",path=\"/predict\",status=~\"5..\"}[2m])) / sum(rate(http_requests_total{namespace=\"$NAMESPACE\",path=\"/predict\"}[2m]))")
+            echo "error_rate=${err:-no-data}"
+            if [ -n "$err" ] && awk "BEGIN{exit !($err > 0.02)}"; then
+              echo "::error::Доля ошибок на staging выше 2% после выкладки"; exit 1
+            fi
+            sleep 30
+          done
+      - name: Rollback staging
+        if: failure()
+        run: NAMESPACE="$NAMESPACE" scripts/deploy/rollback.sh

@@ -1,0 +1,27 @@
+[project]
+name = "credit-scoring-model"
+version = "0.1.0"
+description = "End-to-end MLOps pipeline for a credit card default (PD) model"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.black]
+line-length = 88
+target-version = ["py311"]
+extend-exclude = '''
+/(
+    \.venv
+  | mlruns
+  | notebooks
+)/
+'''
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::FutureWarning",
+    "ignore::UserWarning",
+]

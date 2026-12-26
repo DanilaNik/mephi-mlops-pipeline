@@ -1,0 +1,57 @@
+# Apache Airflow (официальный chart). DAG берутся из этого репозитория через git-sync.
+#   helm repo add apache-airflow https://airflow.apache.org
+#   helm upgrade --install airflow apache-airflow/airflow -n ml-pipeline -f deployment/airflow/helm-values.yaml
+executor: KubernetesExecutor
+
+images:
+  airflow:
+    repository: apache/airflow
+    tag: 2.10.5-python3.11
+
+# провайдеры для KubernetesPodOperator и S3 ставятся в образ airflow
+# (extraPipPackages доступны только в dev-режиме; для production соберите свой образ)
+extraPipPackages:
+  - apache-airflow-providers-cncf-kubernetes
+  - apache-airflow-providers-amazon
+  - pyyaml
+
+workers:
+  serviceAccount:
+    name: airflow-worker
+    create: false
+
+dags:
+  gitSync:
+    enabled: true
+    repo: https://github.com/DanilaNik/mephi-mlops-pipeline.git
+    branch: main
+    ref: main
+    subPath: ""            # корень репозитория: DAG импортирует scripts.* и читает params.yaml
+    period: 120s
+  persistence:
+    enabled: false
+
+# DAG лежит в scripts/orchestration; остальные .py в репозитории Airflow парсить не должен
+config:
+  core:
+    dags_folder: /opt/airflow/dags/repo/scripts/orchestration
+    load_examples: "False"
+  scheduler:
+    min_file_process_interval: 60
+
+env:
+  - name: S3_ENDPOINT_URL
+    value: https://storage.yandexcloud.net
+
+# Токен GitHub для запуска model-release.yml: Connection github_actions (password = PAT/fine-grained
+# token с правом Actions: write) либо Secret + переменная GITHUB_TOKEN.
+# airflow connections add github_actions --conn-type http --conn-host api.github.com --conn-password '<token>'
+
+postgresql:
+  enabled: true      # в production замените на Managed PostgreSQL (data.metadataConnection)
+
+webserver:
+  defaultUser:
+    enabled: true
+    username: admin
+    password: admin  # ОБЯЗАТЕЛЬНО смените после установки

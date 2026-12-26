@@ -1,0 +1,9 @@
+# Локально алерты видны в UI Alertmanager (http://localhost:9093); внешних получателей нет.
+route:
+  receiver: default
+  group_by: [alertname, namespace]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 1h
+receivers:
+  - name: default

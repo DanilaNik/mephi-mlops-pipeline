@@ -1,0 +1,55 @@
+# Seldon Core (ОПЦИОНАЛЬНО): A/B-тест и shadow-развёртывание моделей.
+# Те же сценарии реализованы в самом API (AB_CHALLENGER_SHARE / SHADOW_MODE),
+# поэтому Seldon нужен только если вы хотите управлять моделями отдельным оператором.
+#
+# Модели отдаёт Triton (ONNX, протокол v2). Triton принимает уже подготовленные
+# признаки (45 чисел, см. preprocessing.json), поэтому перед ним нужен препроцессинг
+# на стороне клиента/шлюза. Манифест НЕ проверялся на живом кластере.
+#
+# Установка оператора:
+#   helm install seldon-core seldon-core-operator --repo https://storage.googleapis.com/seldon-charts \
+#     --namespace seldon-system --create-namespace --set istio.enabled=true
+#
+# Структура репозитория моделей в бакете (Triton):
+#   s3://<bucket>/models/champion/credit_scoring/1/model.onnx  + config.pbtxt
+apiVersion: machinelearning.seldon.io/v1
+kind: SeldonDeployment
+metadata:
+  name: credit-scoring
+spec:
+  protocol: v2
+  name: credit-scoring
+  predictors:
+    # --- A/B: 80% на champion, 20% на challenger ---
+    - name: champion
+      traffic: 80
+      replicas: 2
+      graph:
+        name: credit_scoring
+        implementation: TRITON_SERVER
+        modelUri: s3://credit-scoring-production-models/champion
+        envSecretRefName: seldon-s3-credentials
+      componentSpecs:
+        - spec:
+            containers:
+              - name: credit_scoring
+                resources:
+                  requests: {cpu: 250m, memory: 512Mi}
+                  limits: {cpu: "1", memory: 1Gi}
+    - name: challenger
+      traffic: 20
+      replicas: 1
+      graph:
+        name: credit_scoring
+        implementation: TRITON_SERVER
+        modelUri: s3://credit-scoring-production-models/challenger
+        envSecretRefName: seldon-s3-credentials
+    # --- shadow: получает копию трафика, ответ клиенту не влияет ---
+    - name: shadow
+      shadow: true
+      replicas: 1
+      graph:
+        name: credit_scoring
+        implementation: TRITON_SERVER
+        modelUri: s3://credit-scoring-production-models/candidate
+        envSecretRefName: seldon-s3-credentials

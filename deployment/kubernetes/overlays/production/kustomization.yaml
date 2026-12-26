@@ -1,0 +1,54 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: credit-scoring-production
+
+resources:
+  - ../../base
+
+components:
+  - ../../components/redis
+  - ../../components/observability
+
+images:
+  - name: credit-scoring-drift
+    newName: cr.yandex/REGISTRY_ID/credit-scoring-drift
+    newTag: latest
+
+labels:
+  - pairs:
+      environment: production
+    includeSelectors: false
+
+patches:
+  - target: {kind: Namespace, name: credit-scoring}
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: credit-scoring-production
+  - target: {kind: Deployment, name: credit-scoring-api}
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 3
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: 500m
+  - target: {kind: HorizontalPodAutoscaler, name: credit-scoring-api}
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 3
+      - op: replace
+        path: /spec/maxReplicas
+        value: 12
+  - target: {kind: ConfigMap, name: credit-scoring-config}
+    patch: |-
+      - op: replace
+        path: /data/PREDICTION_LOG_S3_BUCKET
+        value: credit-scoring-production-monitoring
+  - target: {kind: Ingress}
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: scoring.example.com

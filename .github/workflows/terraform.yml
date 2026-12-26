@@ -1,0 +1,67 @@
+name: Terraform
+
+# plan на каждый PR, затронувший infrastructure/; apply - вручную с approve.
+
+on:
+  pull_request:
+    paths: ["infrastructure/**"]
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, production]
+        required: true
+      action:
+        type: choice
+        options: [plan, apply]
+        default: plan
+
+permissions:
+  contents: read
+  pull-requests: write
+
+env:
+  TF_VERSION: "1.9.8"
+  YC_SERVICE_ACCOUNT_KEY_FILE: ${{ github.workspace }}/yc-key.json
+  AWS_ACCESS_KEY_ID: ${{ secrets.TFSTATE_ACCESS_KEY }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.TFSTATE_SECRET_KEY }}
+  TF_VAR_cloud_id: ${{ vars.YC_CLOUD_ID }}
+  TF_VAR_folder_id: ${{ vars.YC_FOLDER_ID }}
+  TF_VAR_master_allowed_cidrs: ${{ vars.MASTER_ALLOWED_CIDRS }}
+  TF_VAR_grafana_admin_password: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment || 'staging' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: {terraform_version: "${{ env.TF_VERSION }}"}
+      - name: YC credentials
+        run: echo '${{ secrets.YC_TERRAFORM_SA_KEY }}' > yc-key.json
+      - name: Backend config
+        working-directory: infrastructure/environments/${{ inputs.environment || 'staging' }}
+        run: |
+          cat > backend.hcl <<HCL
+          bucket = "${{ vars.TFSTATE_BUCKET }}"
+          key    = "${{ inputs.environment || 'staging' }}/terraform.tfstate"
+          dynamodb_table = "tfstate-lock"
+          endpoints = {
+            s3       = "https://storage.yandexcloud.net"
+            dynamodb = "${{ vars.TFSTATE_DYNAMODB_ENDPOINT }}"
+          }
+          HCL
+      - name: Init / validate / plan
+        working-directory: infrastructure/environments/${{ inputs.environment || 'staging' }}
+        run: |
+          terraform init -input=false -backend-config=backend.hcl
+          terraform validate
+          terraform plan -input=false -no-color -out=tfplan
+      - name: Apply
+        if: inputs.action == 'apply'
+        working-directory: infrastructure/environments/${{ inputs.environment }}
+        run: |
+          terraform apply -input=false -auto-approve \
+            -target=module.network -target=module.kubernetes -target=module.storage
+          terraform apply -input=false -auto-approve

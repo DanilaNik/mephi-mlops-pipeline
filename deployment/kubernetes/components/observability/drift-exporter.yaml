@@ -1,0 +1,104 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: drift-exporter
+  labels: &labels
+    app.kubernetes.io/name: drift-exporter
+    app.kubernetes.io/part-of: credit-scoring
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: drift-exporter
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      serviceAccountName: credit-scoring
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      nodeSelector:
+        workload: cpu
+      containers:
+        - name: drift-exporter
+          image: credit-scoring-drift
+          envFrom:
+            - configMapRef: {name: credit-scoring-config}
+          env:
+            - name: PREDICTIONS_SOURCE
+              value: s3://$(PREDICTION_LOG_S3_BUCKET)/$(PREDICTION_LOG_S3_PREFIX)
+            - name: DRIFT_REPORTS_DEST
+              value: s3://$(PREDICTION_LOG_S3_BUCKET)/$(PREDICTION_LOG_S3_PREFIX)
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef: {name: credit-scoring-secrets, key: AWS_ACCESS_KEY_ID}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: {name: credit-scoring-secrets, key: AWS_SECRET_ACCESS_KEY}
+          ports:
+            - {name: metrics, containerPort: 9108}
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          readinessProbe:
+            tcpSocket: {port: metrics}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: drift-exporter
+  labels:
+    app.kubernetes.io/name: drift-exporter
+spec:
+  selector:
+    app.kubernetes.io/name: drift-exporter
+  ports:
+    - {name: metrics, port: 9108, targetPort: metrics}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: drift-exporter
+  labels:
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: drift-exporter
+  endpoints:
+    - port: metrics
+      interval: 60s
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: drift-exporter
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: drift-exporter}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: monitoring}
+      ports: [{protocol: TCP, port: 9108}]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+      ports: [{protocol: TCP, port: 443}]

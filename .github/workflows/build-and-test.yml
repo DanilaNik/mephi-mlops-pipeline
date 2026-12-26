@@ -1,0 +1,249 @@
+name: Build and Test
+
+# Этапы пайплайна: build -> test -> deploy -> monitor.
+# Этот файл: build + test + security. Деплой: deploy-staging.yml / deploy-production.yml.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  REGISTRY: cr.yandex/${{ vars.YC_REGISTRY_ID }}
+
+jobs:
+  # ------------------------------------------------------------------ TEST ---
+  lint:
+    name: Lint (black, flake8)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ env.PYTHON_VERSION }}", cache: pip}
+      - run: pip install black==26.10.1 flake8==7.5.0
+      - run: black --check .
+      - run: flake8 .
+
+  test:
+    name: Unit tests and model pipeline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "${{ env.PYTHON_VERSION }}"
+          cache: pip
+          cache-dependency-path: requirements-*.txt
+      - name: Install dependencies
+        run: |
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+      - name: Pytest
+        run: pytest --cov=src --cov=scripts --cov-report=xml --cov-report=term-missing
+      - name: Validate data (Great Expectations)
+        run: python -m src.data.validation data/sample/UCI_Credit_Card_sample.csv
+      # Полный датасет лежит в DVC, поэтому сквозной прогон делаем на выборке из репозитория:
+      # обучение -> ONNX -> квантизация/pruning -> валидация конвертации.
+      - name: End-to-end model pipeline (sample data)
+        run: |
+          python -m src.data.make_dataset data/sample/UCI_Credit_Card_sample.csv data/processed
+          python scripts/model_training/train_models.py --no-mlflow --metrics-out "" --export-onnx
+          python scripts/model_training/optimize_model.py --reports-dir reports/ci
+          python scripts/model_training/validate_onnx.py --report reports/ci/onnx_validation.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-sample
+          path: models/trained
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+          retention-days: 7
+
+  dag-parse:
+    name: Airflow DAG parse
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ env.PYTHON_VERSION }}"}
+      - name: Install Airflow (по constraints)
+        run: |
+          pip install "apache-airflow==2.10.5" apache-airflow-providers-cncf-kubernetes pytest pyyaml \
+            --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.11.txt"
+      - name: DagBag без ошибок импорта
+        env:
+          AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+          AIRFLOW__CORE__UNIT_TEST_MODE: "True"
+        run: pytest tests/test_dag.py -q --noconftest
+
+  # -------------------------------------------------------------- SECURITY ---
+  security-code:
+    name: Security (dependencies, secrets, IaC)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ env.PYTHON_VERSION }}"}
+      - name: pip-audit (уязвимости в зависимостях)
+        run: |
+          pip install pip-audit
+          for f in requirements-serve.txt requirements-monitoring.txt requirements-train.txt; do
+            pip-audit -r "$f" --no-deps --disable-pip --strict || echo "::warning::pip-audit нашёл проблемы в $f"
+          done
+      - name: Trivy (секреты, misconfig Terraform/Kubernetes/Dockerfile)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          skip-dirs: .venv,tests
+      - name: Trivy (поиск секретов в репозитории)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scanners: secret
+          scan-ref: .
+          exit-code: "1"
+          skip-dirs: .venv
+
+  iac-validate:
+    name: Validate Terraform and Kubernetes manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: {terraform_version: "1.9.8"}
+      - name: terraform fmt / validate
+        run: |
+          terraform fmt -check -recursive infrastructure
+          for dir in infrastructure/bootstrap infrastructure/environments/staging infrastructure/environments/production; do
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done
+      - name: tfsec
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: infrastructure
+          soft_fail: true
+      - name: kustomize build + kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          for overlay in staging production; do
+            kubectl kustomize deployment/kubernetes/overlays/$overlay > /tmp/$overlay.yaml
+            ./kubeconform -strict -summary -ignore-missing-schemas \
+              -schema-location default \
+              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+              /tmp/$overlay.yaml
+          done
+          kubectl kustomize deployment/istio | ./kubeconform -strict -summary -ignore-missing-schemas \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+      - name: hadolint (Dockerfile)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: deployment/docker/Dockerfile.backend
+          failure-threshold: error
+      - name: Shell scripts
+        run: |
+          sudo apt-get install -y shellcheck >/dev/null
+          shellcheck -S warning scripts/deploy/*.sh infrastructure/scripts/*.sh
+
+  # ----------------------------------------------------------------- BUILD ---
+  build-images:
+    name: Build image (${{ matrix.image }})
+    needs: [lint, test, dag-parse, security-code, iac-validate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {image: credit-scoring-api, dockerfile: Dockerfile.backend, needs_model: true}
+          - {image: credit-scoring-frontend, dockerfile: Dockerfile.frontend, needs_model: false}
+          - {image: credit-scoring-trainer, dockerfile: Dockerfile.trainer, needs_model: false}
+          - {image: credit-scoring-drift, dockerfile: Dockerfile.monitoring, needs_model: true}
+          - {image: credit-scoring-deployer, dockerfile: Dockerfile.deployer, needs_model: false}
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' && vars.YC_REGISTRY_ID != '' }}
+      USE_DVC: ${{ vars.USE_DVC_MODEL == 'true' && github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      # Модель: из DVC-хранилища (main) или обученная в job test на выборке (PR)
+      - name: Model from CI artifact
+        if: matrix.needs_model && env.USE_DVC != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: model-sample
+          path: models/trained
+
+      - name: Export tag
+        run: echo "TAG=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deployment/docker/${{ matrix.dockerfile }}
+          load: true
+          tags: ${{ matrix.image }}:${{ env.TAG }}
+          build-args: |
+            MODEL_SOURCE=${{ env.USE_DVC == 'true' && 'dvc' || 'local' }}
+            DVC_REMOTE_URL=${{ vars.DVC_REMOTE_URL }}
+            APP_VERSION=${{ env.TAG }}
+          secrets: |
+            s3_access_key=${{ secrets.DVC_AWS_ACCESS_KEY_ID }}
+            s3_secret_key=${{ secrets.DVC_AWS_SECRET_ACCESS_KEY }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+
+      - name: "Trivy: уязвимости в образе (HIGH/CRITICAL, есть исправление)"
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ matrix.image }}:${{ env.TAG }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: os,library
+          exit-code: "1"
+          format: table
+
+      - name: Smoke test образа API
+        if: matrix.image == 'credit-scoring-api'
+        run: |
+          docker run -d --name api -p 8000:8000 "${{ matrix.image }}:${TAG}"
+          for i in $(seq 1 30); do curl -fs localhost:8000/ready && break || sleep 2; done
+          scripts/deploy/smoke_test.sh http://localhost:8000
+          docker rm -f api
+
+      - name: Login to Yandex Container Registry
+        if: env.PUSH == 'true'
+        run: echo '${{ secrets.YC_SA_JSON_KEY }}' | docker login cr.yandex -u json_key --password-stdin
+
+      - name: Push
+        if: env.PUSH == 'true'
+        run: |
+          image="${REGISTRY}/${{ matrix.image }}"
+          docker tag "${{ matrix.image }}:${TAG}" "${image}:${TAG}"
+          docker push "${image}:${TAG}"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            docker tag "${{ matrix.image }}:${TAG}" "${image}:main"
+            docker push "${image}:main"
+          fi

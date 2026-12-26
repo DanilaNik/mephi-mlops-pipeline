@@ -1,0 +1,13 @@
+# Deployer: kubectl + скрипты canary/blue-green. Используется Airflow DAG
+# (KubernetesPodOperator) и может запускаться из CI.
+FROM alpine:3.20
+ARG KUBECTL_VERSION=v1.30.5
+RUN apk add --no-cache bash curl jq ca-certificates \
+ && curl -fsSLo /usr/local/bin/kubectl \
+      "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+ && chmod +x /usr/local/bin/kubectl \
+ && adduser -D -u 10001 app
+COPY scripts/deploy/ /opt/deploy/
+RUN chmod +x /opt/deploy/*.sh
+USER 10001
+ENTRYPOINT ["/opt/deploy/deploy.sh"]

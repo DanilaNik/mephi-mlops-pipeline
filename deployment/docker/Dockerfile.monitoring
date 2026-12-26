@@ -1,0 +1,45 @@
+# syntax=docker/dockerfile:1.7
+# drift-exporter: Evidently + экспорт метрик в Prometheus.
+# Модель и эталонная выборка (reference.csv) берутся из DVC так же, как в backend.
+
+ARG PYTHON_VERSION=3.11
+ARG MODEL_SOURCE=dvc
+
+FROM python:${PYTHON_VERSION}-slim AS builder
+WORKDIR /build
+COPY requirements-monitoring.txt .
+RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements-monitoring.txt
+
+FROM python:${PYTHON_VERSION}-slim AS dvc
+ARG DVC_REMOTE_URL
+ARG DVC_REMOTE_ENDPOINT=https://storage.yandexcloud.net
+WORKDIR /repo
+RUN pip install --no-cache-dir "dvc[s3]==3.67.1"
+COPY .dvc/config .dvc/config
+COPY .dvcignore dvc.yaml dvc.lock params.yaml ./
+RUN dvc config core.no_scm true \
+ && if [ -n "$DVC_REMOTE_URL" ]; then dvc remote modify yos url "$DVC_REMOTE_URL"; fi \
+ && dvc remote modify yos endpointurl "$DVC_REMOTE_ENDPOINT"
+RUN --mount=type=secret,id=s3_access_key \
+    --mount=type=secret,id=s3_secret_key \
+    AWS_ACCESS_KEY_ID="$(cat /run/secrets/s3_access_key)" \
+    AWS_SECRET_ACCESS_KEY="$(cat /run/secrets/s3_secret_key)" \
+    dvc pull models/trained
+
+FROM dvc AS model-dvc
+FROM scratch AS model-local
+COPY models/trained /repo/models/trained
+FROM model-${MODEL_SOURCE} AS model
+
+FROM python:${PYTHON_VERSION}-slim AS runtime
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 MODEL_DIR=/app/models/trained
+RUN --mount=type=bind,from=builder,source=/wheels,target=/wheels \
+    pip install --no-cache-dir --no-index --find-links=/wheels /wheels/*.whl \
+ && useradd --uid 10001 --create-home app
+WORKDIR /app
+COPY src/ src/
+COPY --from=model /repo/models/trained/model.onnx /repo/models/trained/preprocessing.json \
+     /repo/models/trained/model_meta.json /repo/models/trained/reference.csv models/trained/
+USER 10001
+EXPOSE 9108
+CMD ["python", "-m", "src.monitoring.drift_exporter"]

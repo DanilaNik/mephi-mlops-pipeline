@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: credit-scoring-config
+data:
+  # --- модель ---
+  MODEL_DIR: /app/models/trained
+  ONNX_FILE: model.onnx             # model_int8.onnx / model_pruned.onnx - см. docs/benchmarks.md
+  ORT_THREADS: "1"                  # на 1 vCPU больше потоков не ускоряет (см. benchmark)
+  # --- A/B и shadow ---
+  AB_CHALLENGER_SHARE: "0"
+  SHADOW_MODE: "false"
+  # CHALLENGER_MODEL_DIR: /app/models/challenger
+  # --- логирование и мониторинг ---
+  LOG_LEVEL: INFO
+  PREDICTION_LOG_FLUSH_SIZE: "100"
+  PREDICTION_LOG_S3_PREFIX: monitoring
+  # --- Redis-кеш предсказаний (сам пароль - в Secret) ---
+  CACHE_TTL_SECONDS: "3600"
+  # --- Object Storage ---
+  S3_ENDPOINT_URL: https://storage.yandexcloud.net
+  AWS_DEFAULT_REGION: ru-central1
+  PREDICTION_LOG_S3_BUCKET: credit-scoring-monitoring   # переопределяется в overlay
+  # --- drift-exporter ---
+  DRIFT_INTERVAL_SECONDS: "900"

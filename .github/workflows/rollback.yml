@@ -1,0 +1,52 @@
+name: Rollback
+
+# Ручной откат в любом окружении: к предыдущей ревизии, конкретной ревизии
+# или к заданному образу. Для model rollback укажите образ с прежней версией модели.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Окружение"
+        type: choice
+        options: [staging, production]
+        required: true
+      revision:
+        description: "Номер ревизии Deployment (пусто - предыдущая)"
+        required: false
+      image:
+        description: "Образ credit-scoring-api:tag (вместо ревизии)"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-kubectl@v4
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          if [ "${{ inputs.environment }}" = "production" ]; then
+            echo '${{ secrets.KUBECONFIG_PRODUCTION }}' | base64 -d > ~/.kube/config
+          else
+            echo '${{ secrets.KUBECONFIG_STAGING }}' | base64 -d > ~/.kube/config
+          fi
+          chmod 600 ~/.kube/config
+
+      - name: Rollback
+        run: |
+          export NAMESPACE="credit-scoring-${{ inputs.environment }}"
+          args=()
+          [ -n "${{ inputs.revision }}" ] && args+=(--to-revision "${{ inputs.revision }}")
+          [ -n "${{ inputs.image }}" ] && args+=(--image "cr.yandex/${{ vars.YC_REGISTRY_ID }}/${{ inputs.image }}")
+          scripts/deploy/rollback.sh "${args[@]}"
+
+      - name: Smoke test
+        run: |
+          if [ "${{ inputs.environment }}" = "production" ]; then host="${{ vars.APP_DOMAIN }}"; else host="staging.${{ vars.APP_DOMAIN }}"; fi
+          scripts/deploy/smoke_test.sh "https://${host}/api"
