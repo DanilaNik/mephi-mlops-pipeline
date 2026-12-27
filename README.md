@@ -102,30 +102,3 @@ make up                        # полный стенд: API, frontend, Redis, 
 * Pruning уменьшает модель в 3 раза без потери качества; INT8 на такой маленькой сети **не ускоряет** (x0.85), только уменьшает файл.
 * API: ~2.5 тыс. RPS на один воркер, p50 0.6 мс; масштабируется почти линейно. GPU для модели в 16 тыс. параметров не нужен.
 * Детекторы дрифта различают сценарии: нормальный трафик - без срабатываний; covariate drift -> data+prediction drift; concept drift -> concept drift и деградация.
-
-## Что проверено, а что нет
-
-Честно про границы проверки (подробности в соответствующих документах):
-
-| Проверено выполнением | Проверено только статически | Не проверялось |
-|---|---|---|
-| Обучение, ONNX, квантизация, pruning, бенчмарки, нагрузочные тесты (на ноутбуке) | `terraform validate` всех модулей и окружений | `terraform apply` в Yandex Cloud, реальные нода-группы и квоты |
-| Тесты (pytest), e2e-цепочка CI на sample-данных | `kustomize build` + `kubeconform` всех манифестов | запуск в живом Kubernetes, Istio-canary, HPA |
-| Drift-мониторинг на симуляциях, цепочка переобучения до quality gate | `actionlint` workflow-файлов, `bash -n` скриптов | push образов в реестр и деплой в кластер |
-| GitHub Actions: lint, pytest, разбор DAG, security и проверка Terraform/Kubernetes прошли; пять образов собрались | `terraform validate`, Trivy config и shellcheck | повторный прогон Actions после правок Dockerfile |
-| Локальная сборка пяти образов, Trivy image scan и smoke API | `docker compose config` | полный `docker compose` стенд |
-| | YAML правил Prometheus/Loki | `promtool check rules`, PromQL на живом Prometheus |
-| | | Измерения на GPU и на облачных CPU-инстансах; Seldon; geo-репликация |
-
-Плейсхолдеры, которые нужно заменить при реальном развёртывании: `scoring.example.com`, `REGISTRY_ID`, имена бакетов (суффикс создаёт Terraform), `chat_id` Telegram, пароли Grafana/Airflow.
-
-## Документация
-
-* [Архитектура](docs/architecture.md)
-* [Модель, оптимизация, бенчмарки](docs/benchmarks.md)
-* [Инфраструктура (Terraform)](docs/infrastructure.md)
-* [Контейнеры и Kubernetes, canary](docs/deployment.md)
-* [CI/CD](docs/cicd.md)
-* [Мониторинг и логи](docs/monitoring.md)
-* [Дрифт, A/B, переобучение](docs/drift-and-retraining.md)
-* [Runbook](docs/runbook.md)
