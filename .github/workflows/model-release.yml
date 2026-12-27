@@ -72,7 +72,7 @@ jobs:
           docker buildx build -f deployment/docker/Dockerfile.monitoring \
             --build-arg MODEL_SOURCE=local \
             -t "${REGISTRY}/credit-scoring-drift:${TAG}" --load .
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.57.1 \
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.70.0 \
             image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${REGISTRY}/credit-scoring-api:${TAG}"
           docker push "${REGISTRY}/credit-scoring-api:${TAG}"
           docker push "${REGISTRY}/credit-scoring-drift:${TAG}"

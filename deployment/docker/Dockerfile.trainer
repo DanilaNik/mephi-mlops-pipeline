@@ -14,8 +14,12 @@ RUN pip wheel --no-cache-dir --wheel-dir /wheels \
 
 FROM python:${PYTHON_VERSION}-slim AS runtime
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN apt-get update && apt-get install -y --no-install-recommends git \
+# В python:3.11-slim setuptools тащит уязвимые vendor-пакеты jaraco.context и wheel.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir --upgrade setuptools==84.2.1 wheel==0.46.3 \
  && useradd --uid 10001 --create-home app
 RUN --mount=type=bind,from=builder,source=/wheels,target=/wheels \
     pip install --no-cache-dir --no-index --find-links=/wheels /wheels/*.whl

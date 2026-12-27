@@ -52,6 +52,11 @@ ENV PYTHONUNBUFFERED=1 \
     MODEL_DIR=/app/models/trained \
     PORT=8000
 
+# В python:3.11-slim setuptools тащит уязвимые vendor-пакеты jaraco.context и wheel.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir --upgrade setuptools==84.2.1 wheel==0.46.3
 RUN --mount=type=bind,from=builder,source=/wheels,target=/wheels \
     --mount=type=bind,from=builder,source=/build/requirements-serve.txt,target=/tmp/requirements-serve.txt \
     pip install --no-cache-dir --no-index --find-links=/wheels -r /tmp/requirements-serve.txt \

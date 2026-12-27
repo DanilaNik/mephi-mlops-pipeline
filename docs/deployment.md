@@ -5,14 +5,14 @@
 | Файл | Образ | Назначение |
 |---|---|---|
 | `Dockerfile.backend` | `credit-scoring-api` | FastAPI + ONNX Runtime; без torch/pandas/sklearn/DVC; non-root (uid 10001), HEALTHCHECK |
-| `Dockerfile.frontend` | `credit-scoring-frontend` | статическая страница за `nginx-unprivileged` |
+| `Dockerfile.frontend` | `credit-scoring-frontend` | статическая страница за `nginx/nginx-unprivileged` |
 | `Dockerfile.monitoring` | `credit-scoring-drift` | экспортёр дрифта (Evidently) + эталон модели |
 | `Dockerfile.trainer` | `credit-scoring-trainer` | torch CPU, DVC, MLflow-клиент: переобучение и бенчмарки (Airflow) |
 | `Dockerfile.deployer` | `credit-scoring-deployer` | kubectl + скрипты `scripts/deploy` |
 
 Backend и drift собираются в несколько стадий: `builder` (колёса зависимостей) -> `dvc` (DVC достаёт модель из хранилища, ключи передаются BuildKit-secret'ами и не попадают в слои) -> `runtime` (только то, что нужно для работы). Источник модели выбирается аргументом `MODEL_SOURCE=dvc|local` (`local` - для разработки и PR). Frontend и backend - **отдельные образы**.
 
-> Docker-образы в среде разработки собрать не удалось (Docker Desktop не запускался), поэтому `docker build` проверен только в CI-конфигурации, но не локально. Dockerfile-ы написаны по стандартным шаблонам и линтуются hadolint в CI; первая сборка в GitHub Actions - первая реальная проверка.
+> После правок базовых образов все пять Dockerfile собраны локально, в том числе для `linux/amd64`. Trivy 0.70 не нашёл HIGH/CRITICAL с доступным исправлением, API ответил на smoke-тест, frontend отдал `/healthz`. hadolint в CI проверяет backend; остальные Dockerfile проходят `trivy config`. Полный локальный стенд `docker compose` в этой проверке не поднимался.
 
 ## Kubernetes-манифесты (`deployment/kubernetes/`, Kustomize)
 

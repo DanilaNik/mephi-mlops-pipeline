@@ -210,8 +210,8 @@ jobs:
             DVC_REMOTE_URL=${{ vars.DVC_REMOTE_URL }}
             APP_VERSION=${{ env.TAG }}
           secrets: |
-            s3_access_key=${{ secrets.DVC_AWS_ACCESS_KEY_ID }}
-            s3_secret_key=${{ secrets.DVC_AWS_SECRET_ACCESS_KEY }}
+            s3_access_key=${{ secrets.DVC_AWS_ACCESS_KEY_ID || 'unused' }}
+            s3_secret_key=${{ secrets.DVC_AWS_SECRET_ACCESS_KEY || 'unused' }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
 

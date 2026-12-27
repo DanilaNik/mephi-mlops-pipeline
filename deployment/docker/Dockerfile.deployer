@@ -1,13 +1,36 @@
+# syntax=docker/dockerfile:1.7
 # Deployer: kubectl + скрипты canary/blue-green. Используется Airflow DAG
 # (KubernetesPodOperator) и может запускаться из CI.
-FROM alpine:3.20
-ARG KUBECTL_VERSION=v1.30.5
-RUN apk add --no-cache bash curl jq ca-certificates \
- && curl -fsSLo /usr/local/bin/kubectl \
-      "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
- && chmod +x /usr/local/bin/kubectl \
+#
+# Официальный бинарник kubectl собран со старыми Go-модулями и не проходит
+# Trivy (HIGH с доступным исправлением). Поэтому kubectl 1.31 собирается здесь
+# текущим Go и с обновлёнными зависимостями. Кластер в Terraform - 1.30,
+# kubectl 1.31 остаётся в допустимом skew.
+
+FROM golang:1.27.5-bookworm AS kubectl-build
+ARG KUBECTL_VERSION=v1.31.14
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+# В репозитории Kubernetes есть go.work, поэтому сборка идёт с GOWORK=off.
+RUN git clone --depth 1 --branch "${KUBECTL_VERSION}" https://github.com/kubernetes/kubernetes.git . \
+ && GOWORK=off go get golang.org/x/net@v0.64.0 \
+            golang.org/x/text@v0.44.0 \
+            golang.org/x/oauth2@v0.27.0 \
+            github.com/moby/spdystream@v0.5.1
+RUN CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" GOTOOLCHAIN=local GOWORK=off \
+    go build -mod=mod -trimpath \
+      -ldflags="-X k8s.io/client-go/pkg/version.gitVersion=${KUBECTL_VERSION} -X k8s.io/component-base/version.gitVersion=${KUBECTL_VERSION}" \
+      -o /out/kubectl ./cmd/kubectl
+
+FROM alpine:3.24
+RUN apk upgrade --no-cache \
+ && apk add --no-cache bash curl jq ca-certificates \
  && adduser -D -u 10001 app
+COPY --from=kubectl-build /out/kubectl /usr/local/bin/kubectl
 COPY scripts/deploy/ /opt/deploy/
-RUN chmod +x /opt/deploy/*.sh
+RUN chmod +x /usr/local/bin/kubectl /opt/deploy/*.sh
 USER 10001
 ENTRYPOINT ["/opt/deploy/deploy.sh"]

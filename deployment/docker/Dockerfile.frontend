@@ -1,20 +1,24 @@
 # syntax=docker/dockerfile:1.7
 # Frontend: статическая страница скоринга за nginx. Не root, только статика.
+# nginxinc/nginx-unprivileged больше не обновляется; актуальные сборки - nginx/nginx-unprivileged.
 
 # ---- 1. build: подставляем версию сборки и проверяем, что плейсхолдеры заменены --
-FROM alpine:3.20 AS build
+FROM alpine:3.24 AS build
 ARG APP_VERSION=dev
 WORKDIR /site
 COPY frontend/public/ ./
 RUN sed -i "s/__APP_VERSION__/${APP_VERSION}/g" index.html app.js \
- && ! grep -R "__APP_VERSION__" . 
+ && ! grep -R "__APP_VERSION__" .
 
 # ---- 2. runtime ------------------------------------------------------------------
-FROM nginxinc/nginx-unprivileged:1.27-alpine AS runtime
+FROM nginx/nginx-unprivileged:1.30.9-alpine AS runtime
+# Базовый образ отстаёт от репозитория Alpine: дотягиваем пакеты с уже вышедшими исправлениями.
+USER root
+RUN apk upgrade --no-cache
 COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /site /usr/share/nginx/html
 # Образ nginx-unprivileged уже работает не от root; USER нужен сканерам явно
 USER 101
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --retries=3 \
-    CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+    CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
