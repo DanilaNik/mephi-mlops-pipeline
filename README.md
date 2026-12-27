@@ -111,7 +111,8 @@ make up                        # полный стенд: API, frontend, Redis, 
 |---|---|---|
 | Обучение, ONNX, квантизация, pruning, бенчмарки, нагрузочные тесты (на ноутбуке) | `terraform validate` всех модулей и окружений | `terraform apply` в Yandex Cloud, реальные нода-группы и квоты |
 | Тесты (pytest), e2e-цепочка CI на sample-данных | `kustomize build` + `kubeconform` всех манифестов | запуск в живом Kubernetes, Istio-canary, HPA |
-| Drift-мониторинг на симуляциях, цепочка переобучения до quality gate | `actionlint` workflow-файлов, `bash -n` скриптов | прогон GitHub Actions, push в реестр |
+| Drift-мониторинг на симуляциях, цепочка переобучения до quality gate | `actionlint` workflow-файлов, `bash -n` скриптов | push образов в реестр и деплой в кластер |
+| GitHub Actions: lint, pytest и разбор DAG прошли на первом прогоне | `terraform validate`, Trivy и shellcheck после правок workflow | повторный прогон Actions после этих правок |
 | Парсинг Airflow DAG (Airflow 2.10.5) | `docker compose config` | `docker build` и запуск образов/стенда (Docker daemon был недоступен) |
 | | YAML правил Prometheus/Loki | `promtool check rules`, PromQL на живом Prometheus |
 | | | Измерения на GPU и на облачных CPU-инстансах; Seldon; geo-репликация |

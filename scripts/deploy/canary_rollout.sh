@@ -32,7 +32,14 @@ rollback() {
   set_weights 100 0
   kubectl -n "$NAMESPACE" delete deployment "$CANARY_DEPLOY" --ignore-not-found >/dev/null
 }
-trap 'rc=$?; if [[ $rc -ne 0 ]]; then rollback; fi; exit $rc' ERR
+on_error() {
+  local rc=$?
+  if [[ $rc -ne 0 ]]; then
+    rollback
+  fi
+  exit "$rc"
+}
+trap on_error ERR
 
 log "стратегия=${strategy} образ=${image} модель=${version:-n/a}"
 if [[ "$strategy" == "blue-green" ]]; then

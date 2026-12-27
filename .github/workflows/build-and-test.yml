@@ -105,7 +105,7 @@ jobs:
             pip-audit -r "$f" --no-deps --disable-pip --strict || echo "::warning::pip-audit нашёл проблемы в $f"
           done
       - name: Trivy (секреты, misconfig Terraform/Kubernetes/Dockerfile)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: config
           scan-ref: .
@@ -113,7 +113,7 @@ jobs:
           exit-code: "1"
           skip-dirs: .venv,tests
       - name: Trivy (поиск секретов в репозитории)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scanners: secret
@@ -126,7 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with: {terraform_version: "1.9.8"}
       - name: terraform fmt / validate
         run: |
@@ -216,7 +216,7 @@ jobs:
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
 
       - name: "Trivy: уязвимости в образе (HIGH/CRITICAL, есть исправление)"
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ matrix.image }}:${{ env.TAG }}
           severity: HIGH,CRITICAL

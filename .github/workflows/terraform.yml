@@ -36,7 +36,7 @@ jobs:
     environment: ${{ inputs.environment || 'staging' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with: {terraform_version: "${{ env.TF_VERSION }}"}
       - name: YC credentials
         run: echo '${{ secrets.YC_TERRAFORM_SA_KEY }}' > yc-key.json
